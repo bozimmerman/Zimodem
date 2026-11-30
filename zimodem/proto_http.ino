@@ -416,17 +416,13 @@ WiFiClient *doWebGetStream(const char *hostIp, int port, const char *req, bool d
         {
           String header = ln.substring(0,x);
           header.toLowerCase();
+          String value = ln.substring(x+1);
+          value.trim(); // the space after the colon is optional
           if(header == "content-length")
-          {
-            ln.remove(0,16);
-            respLength = atoi(ln.c_str());
-          }
+            respLength = strtoul(value.c_str(), NULL, 10); // atoi() stops at 2GB
           else
           if(header == "location")
-          {
-            reUrl = ln;
-            reUrl.remove(0,10);
-          }
+            reUrl = value;
           else
           if(header == "transfer-encoding")
           {
