@@ -564,9 +564,11 @@ bool doGopherGet(const char *hostIp, int port, FS *fs, const char *filename, con
 
 bool doStreamGetBytes(WiFiClient *c, uint32_t respLength, uint8_t *buf, int *bufSize)
 {
+  const int maxSize = *bufSize; // capacity of buf, as given by the caller
   *bufSize = -1;
   if(((!c->connected())&&(c->available()==0))
-  ||(respLength > *bufSize))
+  ||(maxSize < 0)
+  ||(respLength > (uint32_t)maxSize))
   {
     c->stop();
     delete c;
@@ -597,20 +599,24 @@ bool doStreamGetBytes(WiFiClient *c, uint32_t respLength, uint8_t *buf, int *buf
 
 bool doWebGetBytes(const char *hostIp, int port, const char *req, const bool doSSL, uint8_t *buf, int *bufSize)
 {
-  *bufSize = -1;
   uint32_t respLength=0;
   WiFiClient *c = doWebGetStream(hostIp, port, req, doSSL, &respLength);
   if(c==null)
+  {
+    *bufSize = -1;
     return false;
+  }
   return doStreamGetBytes(c,respLength,buf,bufSize);
 }
 
 bool doGopherGetBytes(const char *hostIp, int port, const char *req, const bool doSSL, uint8_t *buf, int *bufSize)
 {
-  *bufSize = -1;
   uint32_t respLength=0;
   WiFiClient *c = doGopherGetStream(hostIp, port, req, doSSL, &respLength);
   if(c==null)
+  {
+    *bufSize = -1;
     return false;
+  }
   return doStreamGetBytes(c,respLength,buf,bufSize);
 }
