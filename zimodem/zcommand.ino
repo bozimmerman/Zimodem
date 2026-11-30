@@ -1208,42 +1208,42 @@ ZResult ZCommand::doConnectCommand(int vval, uint8_t *vbuf, int vlen, bool isNum
   return ZOK;
 }
 
-void ZCommand::headerOut(const int channel, const int num, const int sz, const int crc8)
+void ZCommand::headerOut(const int channel, const int num, const uint32_t sz, const int crc8)
 {
   switch(binType)
   {
   case BTYPE_NORMAL:
-    sprintf(hbuf,"[ %d %d %d ]%s",channel,sz,crc8,EOLN.c_str());
+    sprintf(hbuf,"[ %d %lu %d ]%s",channel,(unsigned long)sz,crc8,EOLN.c_str());
     break;
   case BTYPE_NORMAL_PLUS:
-    sprintf(hbuf,"[ %d %d %d %d ]%s",channel,num,sz,crc8,EOLN.c_str());
+    sprintf(hbuf,"[ %d %d %lu %d ]%s",channel,num,(unsigned long)sz,crc8,EOLN.c_str());
     break;
   case BTYPE_HEX:
     sprintf(hbuf,"[ %s %s %s ]%s",
         String(TOHEX(channel)).c_str(),
-        String(TOHEX(sz)).c_str(),
+        String(TOHEX((int)sz)).c_str(),
         String(TOHEX(crc8)).c_str(),EOLN.c_str());
     break;
   case BTYPE_HEX_PLUS:
     sprintf(hbuf,"[ %s %s %s %s ]%s",
         String(TOHEX(channel)).c_str(),
         String(TOHEX(num)).c_str(),
-        String(TOHEX(sz)).c_str(),
+        String(TOHEX((int)sz)).c_str(),
         String(TOHEX(crc8)).c_str(),EOLN.c_str());
     break;
   case BTYPE_DEC:
-    sprintf(hbuf,"[%s%d%s%d%s%d%s]%s",EOLN.c_str(),channel,EOLN.c_str(),sz,EOLN.c_str(),crc8,EOLN.c_str(),EOLN.c_str());
+    sprintf(hbuf,"[%s%d%s%lu%s%d%s]%s",EOLN.c_str(),channel,EOLN.c_str(),(unsigned long)sz,EOLN.c_str(),crc8,EOLN.c_str(),EOLN.c_str());
     break;
   case BTYPE_DEC_PLUS:
-    sprintf(hbuf,"[%s%d%s%d%s%d%s%d%s]%s",EOLN.c_str(),
+    sprintf(hbuf,"[%s%d%s%d%s%lu%s%d%s]%s",EOLN.c_str(),
         channel,EOLN.c_str(),
         num,EOLN.c_str(),
-        sz,EOLN.c_str(),
+        (unsigned long)sz,EOLN.c_str(),
         crc8,EOLN.c_str(),
         EOLN.c_str());
     break;
   case BTYPE_NORMAL_NOCHK:
-    sprintf(hbuf,"[ %d %d ]%s",channel,sz,EOLN.c_str());
+    sprintf(hbuf,"[ %d %lu ]%s",channel,(unsigned long)sz,EOLN.c_str());
     break;
   }
   serial.prints(hbuf);
@@ -1365,7 +1365,7 @@ ZResult ZCommand::doWebStream(int vval, uint8_t *vbuf, int vlen, bool isNumber, 
   return doWebDump(filename, cache);
 }
 
-ZResult ZCommand::doWebDump(Stream *in, int len, const bool cacheFlag)
+ZResult ZCommand::doWebDump(Stream *in, uint32_t len, const bool cacheFlag)
 {
   bool flowControl=!cacheFlag;
   BinType streamType = cacheFlag?BTYPE_NORMAL:binType;
@@ -1380,7 +1380,8 @@ ZResult ZCommand::doWebDump(Stream *in, int len, const bool cacheFlag)
     &&(in->available()>0))
     {
       now=millis();
-      len--;
+      if(len>0)
+        len--;
       int c=in->read();
       if(c<0)
         break;

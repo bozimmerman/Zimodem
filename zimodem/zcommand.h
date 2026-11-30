@@ -174,7 +174,7 @@ class ZCommand : public ZMode
     void packetOut(uint8_t id, uint8_t *cbuf, uint16_t bufLen, uint8_t num);
     void reSendLastPacket(WiFiClientNode *conn, uint8_t which);
     bool acceptNewConnection();
-    void headerOut(const int channel, const int num, const int sz, const int crc8);
+    void headerOut(const int channel, const int num, const uint32_t sz, const int crc8);
     void sendConnectionNotice(int nodeId);
     void sendNextPacket();
     void connectionArgs(WiFiClientNode *c);
@@ -182,7 +182,7 @@ class ZCommand : public ZMode
     void checkPulseDial();
     uint8_t *doStateMachine(uint8_t *buf, uint16_t *bufLen, char **machineState, String *machineQue, char *stateMachine);
     uint8_t *doMaskOuts(uint8_t *buf, uint16_t *bufLen, char *maskOuts);
-    ZResult doWebDump(Stream *in, int len, const bool cacheFlag);
+    ZResult doWebDump(Stream *in, uint32_t len, const bool cacheFlag);
     ZResult doWebDump(const char *filename, const bool cache);
 
     ZResult doResetCommand(bool resetOpMode);

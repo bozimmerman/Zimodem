@@ -397,7 +397,7 @@ FTPClientPair *doFTPGetStream(const char *hostIp, int port, const char *remotepa
       while(strchr("0123456789",*sob) && (sob > lbuf))
         sob--;
       if((sob<(eob-1))&&(sob>lbuf))
-        *responseSize=atoi(sob+1);
+        *responseSize=strtoul(sob+1,NULL,10);
     }
   }
   FTPClientPair *pair = (FTPClientPair *)malloc(sizeof(FTPClientPair));
