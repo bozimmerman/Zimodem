@@ -93,7 +93,9 @@ int WiFiSSHClient::connect(IPAddress ip, uint16_t port)
     closeSSH();
     return false;
   }
-  if(libssh2_channel_request_pty(channel, "vanilla")) 
+  // AT&S"41=..." terminal type; libssh2 rejects names over 256 bytes
+  const char *term = ((termType.length()>0)&&(termType.length()<=256))?termType.c_str():"vanilla";
+  if(libssh2_channel_request_pty(channel, term))
   {
     debugPrintf("wifisshclient: failed pty\n\r");
     closeSSH();
