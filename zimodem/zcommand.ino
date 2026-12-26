@@ -940,7 +940,7 @@ ZResult ZCommand::doInfoCommand(int vval, uint8_t *vbuf, int vlen, bool isNumber
   }
   case 4:
   {
-    serial.prints(ZIMODEM_VERSION);
+    serial.prints(ZIMODEM_BUILD_VERSION);
     serial.prints(EOLN);
     break;
   }
@@ -1519,7 +1519,7 @@ ZResult ZCommand::doWebDump(const char *filename, const bool cache)
 ZResult ZCommand::doUpdateFirmware(int vval, uint8_t *vbuf, int vlen, bool isNumber)
 {
   serial.prints("Local firmware version ");
-  serial.prints(ZIMODEM_VERSION);
+  serial.prints(ZIMODEM_BUILD_VERSION);
   serial.prints(".");
   serial.prints(EOLN);
 
@@ -3588,7 +3588,7 @@ void ZCommand::showInitMessage()
 #endif
   serial.prints("Firmware v");
   HWSerial.setTimeout(60000);
-  serial.prints(ZIMODEM_VERSION);
+  serial.prints(ZIMODEM_BUILD_VERSION);
   //serial.prints(" (");
   //serial.prints(compile_date);
   //serial.prints(")");

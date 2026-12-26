@@ -14,7 +14,10 @@
    limitations under the License. 
 */
 //#define TCP_SND_BUF                     4 * TCP_MSS
+// The original version: AT&U and AT&H look for its files on the author's server
 #define ZIMODEM_VERSION "4.0.3"
+// The version of this build
+#define ZIMODEM_BUILD_VERSION ZIMODEM_VERSION ".3"
 const char compile_date[] = __DATE__ " " __TIME__;
 #define DEFAULT_NO_DELAY true
 #define null 0
@@ -610,7 +613,7 @@ void setup()
   OPB_stat=digitalRead(DEFAULT_PIN_OPB);
 #endif
 
-  debugPrintf("Zimodem %s firmware starting initialization\r\n",ZIMODEM_VERSION);
+  debugPrintf("Zimodem %s firmware starting initialization\r\n",ZIMODEM_BUILD_VERSION);
   initSDShell();
   currMode = &commandMode;
   if(!SPIFFS.begin())
