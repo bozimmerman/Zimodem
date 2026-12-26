@@ -43,6 +43,8 @@ private:
   uint8_t ipcpId = 0;
   bool lcpOpened = false;
   bool ipcpOpened = false;
+  bool compressProtocol = false; // the peer's LCP options 7 and 8
+  bool compressAddress = false;
 
   struct netif ppp_netif;
   struct netif *wifi_netif = NULL;

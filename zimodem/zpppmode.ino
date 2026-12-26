@@ -7,7 +7,7 @@
 static SemaphoreHandle_t pppTxMutex = NULL;
 static SemaphoreHandle_t pppRxMutex = NULL;
 static QueueHandle_t pppRxQueue = NULL;
-static const int PPP_RX_QUEUE_LEN = 8;
+static const int PPP_RX_QUEUE_LEN = 16;
 #endif
 
 static volatile bool pppTerminating = false;
@@ -54,6 +54,17 @@ static err_t ppp_wifi_output_hook(struct netif *netif, struct pbuf *p, const ip4
   return ERR_OK;
 }
 
+// A reply for the ESP32's own DHCP client. Without it the lease is not renewed
+// and the Wi-Fi address goes away in the middle of a session.
+static bool ppp_is_dhcp_reply(const uint8_t *ip, int len)
+{
+  int hdrLen = (ip[0] & 0x0F) * 4;
+  return (ip[9] == 17)
+      && (((ip[6] & 0x1F) | ip[7]) == 0)
+      && (len >= hdrLen + 4)
+      && (ip[hdrLen + 2] == 0) && (ip[hdrLen + 3] == 68);
+}
+
 static err_t ppp_wifi_input_hook(struct pbuf *p, struct netif *inp)
 {
   if((p != NULL) && (p->len >= 34))
@@ -69,7 +80,7 @@ static err_t ppp_wifi_input_hook(struct pbuf *p, struct netif *inp)
       IPAddress wifiIP = WiFi.localIP();
       uint32_t our_ip = ((uint32_t)wifiIP[0] << 24) | ((uint32_t)wifiIP[1] << 16) |
                         ((uint32_t)wifiIP[2] << 8) | (uint32_t)wifiIP[3];
-      if(dest_ip == our_ip)
+      if((dest_ip == our_ip) && !ppp_is_dhcp_reply(data, p->len - 14))
       {
         pbuf_remove_header(p, 14);
 #ifdef ZIMODEM_ESP32
@@ -159,8 +170,23 @@ void ZPPPMode::sendPPPFrame(uint16_t protocol, uint8_t *data, int len)
   header[2] = (protocol >> 8) & 0xFF;
   header[3] = protocol & 0xFF;
 
+  // A peer which asked for the short header may have no room for a packet of
+  // 1500 bytes with the long one: EPPPD drops such frames.
+  int headerStart = 0;
+  if(protocol == PPP_PROTOCOL_IP)
+  {
+    if(compressAddress)
+      headerStart = 2;
+    if(compressProtocol)
+    {
+      header[2] = header[1];
+      header[1] = header[0];
+      headerStart++;
+    }
+  }
+
   uint16_t fcs = 0xFFFF;
-  for(int i = 0; i < 4; i++)
+  for(int i = headerStart; i < 4; i++)
     fcs = (fcs >> 8) ^ fcstab[(fcs ^ header[i]) & 0xFF];
   for(int i = 0; i < len; i++)
     fcs = (fcs >> 8) ^ fcstab[(fcs ^ data[i]) & 0xFF];
@@ -170,7 +196,7 @@ void ZPPPMode::sendPPPFrame(uint16_t protocol, uint8_t *data, int len)
   if(sserial.isSerialOut())
     serialOutDeque();
 
-  for(int i = 0; i < 4; i++)
+  for(int i = headerStart; i < 4; i++)
   {
     uint8_t c = header[i];
     if(c == PPP_FLAG || c == PPP_ESCAPE || c < 0x20)
@@ -268,6 +294,15 @@ void ZPPPMode::handleLCP(uint8_t *data, int len)
   switch(code)
   {
     case LCP_CONF_REQ:
+      compressProtocol = compressAddress = false;
+      for(int i = 4; (i + 1 < len) && (data[i + 1] >= 2); i += data[i + 1])
+      {
+        if(data[i] == 7)
+          compressProtocol = true;
+        else
+        if(data[i] == 8)
+          compressAddress = true;
+      }
       sendLCPPacket(LCP_CONF_ACK, id, data + 4, len - 4);
       if(!lcpOpened)
       {
@@ -541,6 +576,8 @@ void ZPPPMode::switchTo()
   this->state = PPP_ESTABLISH;
   this->lcpOpened = false;
   this->ipcpOpened = false;
+  this->compressProtocol = false;
+  this->compressAddress = false;
   this->lcpId = 0;
   this->ipcpId = 0;
 

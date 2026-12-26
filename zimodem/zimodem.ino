@@ -619,6 +619,8 @@ void setup()
     SPIFFS.begin();
     debugPrintf("SPIFFS Formatted.\r\n");
   }
+  // The driver takes the size only while the port is closed.
+  HWSerial.setRxBufferSize(RX_BUFFER_SIZE);
 # ifdef DEFAULT_PIN_RXD
     debugPrintf("Using BPS %d, RXD %d, TXD %d\r\n",DEFAULT_BAUD_RATE,DEFAULT_PIN_RXD, DEFAULT_PIN_TXD);
     HWSerial.begin(DEFAULT_BAUD_RATE, DEFAULT_SERIAL_CONFIG, DEFAULT_PIN_RXD, DEFAULT_PIN_TXD);
@@ -631,7 +633,6 @@ void setup()
   HWSerial.setDebugOutput(false);
 #  endif
 # endif
-  HWSerial.setRxBufferSize(RX_BUFFER_SIZE);
   commandMode.loadConfig();
   PhoneBookEntry::loadPhonebook();
   dcdStatus = dcdInactive;
