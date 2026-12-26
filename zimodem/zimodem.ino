@@ -17,7 +17,7 @@
 // The original version: AT&U and AT&H look for its files on the author's server
 #define ZIMODEM_VERSION "4.0.3"
 // The version of this build
-#define ZIMODEM_BUILD_VERSION ZIMODEM_VERSION ".3"
+#define ZIMODEM_BUILD_VERSION ZIMODEM_VERSION ".4"
 const char compile_date[] = __DATE__ " " __TIME__;
 #define DEFAULT_NO_DELAY true
 #define null 0

@@ -316,7 +316,13 @@ void ZPPPMode::handleLCP(uint8_t *data, int len)
         state = PPP_OPENED;
       break;
     case LCP_ECHO_REQ:
-      sendLCPPacket(LCP_ECHO_REPLY, id, data + 4, len - 4);
+      // The reply starts with our magic number, and we have none.  The peer's
+      // own number would look like a looped-back line to it.
+      if(lcpOpened && len >= 8)
+      {
+        memset(data + 4, 0, 4);
+        sendLCPPacket(LCP_ECHO_REPLY, id, data + 4, len - 4);
+      }
       break;
     case LCP_TERM_REQ:
       // Stop admitting new network data before queueing the final LCP frame.
@@ -356,21 +362,34 @@ void ZPPPMode::handleIPCP(uint8_t *data, int len)
         if(optLen < 2 || i + optLen > len)
           return;
 
-        if(optType == 3 && optLen == 6)
+        if((optType == IPCP_OPT_IP || optType == IPCP_OPT_DNS1 || optType == IPCP_OPT_DNS2)
+        && (optLen == 6) && (nakLen + 6 <= (int)sizeof(nakResponse)))
         {
-          IPAddress wifiIP = WiFi.localIP();
-          if(data[i + 2] != wifiIP[0]
-          || data[i + 3] != wifiIP[1]
-          || data[i + 4] != wifiIP[2]
-          || data[i + 5] != wifiIP[3])
+          const uint8_t *asked = data + i + 2;
+          IPAddress ours;
+          bool wrong;
+          if(optType == IPCP_OPT_IP)
+          {
+            ours = WiFi.localIP();
+            wrong = (asked[0] != ours[0]) || (asked[1] != ours[1])
+                 || (asked[2] != ours[2]) || (asked[3] != ours[3]);
+          }
+          else
+          {
+            // 0.0.0.0 asks for the DNS server that the router gave us.  A peer
+            // that names a server keeps it.
+            ours = WiFi.dnsIP(optType == IPCP_OPT_DNS2 ? 1 : 0);
+            wrong = (asked[0] == 0) && (ours[0] != 0);
+          }
+          if(wrong)
           {
             nak = true;
-            nakResponse[nakLen++] = 3;
+            nakResponse[nakLen++] = optType;
             nakResponse[nakLen++] = 6;
-            nakResponse[nakLen++] = wifiIP[0];
-            nakResponse[nakLen++] = wifiIP[1];
-            nakResponse[nakLen++] = wifiIP[2];
-            nakResponse[nakLen++] = wifiIP[3];
+            nakResponse[nakLen++] = ours[0];
+            nakResponse[nakLen++] = ours[1];
+            nakResponse[nakLen++] = ours[2];
+            nakResponse[nakLen++] = ours[3];
           }
         }
         i += optLen;
