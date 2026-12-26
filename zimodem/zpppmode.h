@@ -18,8 +18,13 @@
 #define LCP_TERM_REQ    5
 #define LCP_TERM_ACK    6
 #define LCP_CODE_REJ    7
-#define LCP_ECHO_REQ    8
-#define LCP_ECHO_REPLY  9
+#define LCP_PROTO_REJ   8
+#define LCP_ECHO_REQ    9
+#define LCP_ECHO_REPLY  10
+
+#define IPCP_OPT_IP     3
+#define IPCP_OPT_DNS1   129   // RFC 1877: the DNS servers
+#define IPCP_OPT_DNS2   131
 
 enum PPPState
 {
@@ -43,6 +48,8 @@ private:
   uint8_t ipcpId = 0;
   bool lcpOpened = false;
   bool ipcpOpened = false;
+  bool compressProtocol = false; // the peer's LCP options 7 and 8
+  bool compressAddress = false;
 
   struct netif ppp_netif;
   struct netif *wifi_netif = NULL;

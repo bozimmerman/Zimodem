@@ -14,7 +14,10 @@
    limitations under the License. 
 */
 //#define TCP_SND_BUF                     4 * TCP_MSS
+// The original version: AT&U and AT&H look for its files on the author's server
 #define ZIMODEM_VERSION "4.0.3"
+// The version of this build
+#define ZIMODEM_BUILD_VERSION ZIMODEM_VERSION ".4"
 const char compile_date[] = __DATE__ " " __TIME__;
 #define DEFAULT_NO_DELAY true
 #define null 0
@@ -140,7 +143,6 @@ const char compile_date[] = __DATE__ " " __TIME__;
 #  define DEFAULT_PIN_OTH GPIO_NUM_4 // pulse pin
 #  define DEFAULT_PIN_DTR GPIO_NUM_27
 # endif
-# define debugPrintf DBSerial.printf
 # define SerialConfig uint32_t
 # define UART_CONFIG_MASK 0x8000000
 # define UART_NB_BIT_MASK      0B00001100 | UART_CONFIG_MASK
@@ -203,6 +205,13 @@ class ZMode
 };
 
 #include "pet2asc.h"
+#ifdef ZIMODEM_ESP32
+# if DEBUG_UART_NUM >= 0
+#  define debugPrintf DBSerial.printf
+# else
+#  define debugPrintf(...) ((void)0)
+# endif
+#endif
 #include "rt_clock.h"
 #include "filelog.h"
 #include "serout.h"
@@ -560,8 +569,10 @@ void setup()
   for(int i=0;i<MAX_PIN_NO;i++)
     pinSupport[i]=false;
 #ifdef ZIMODEM_ESP32
+# if DEBUG_UART_NUM >= 0
   DBSerial.begin(115200); //the debug port
   DBSerial.setDebugOutput(true);
+# endif
 # ifdef ARDUINO_ESP32S3_DEV
     for(int i=1;i<=21;i++)
       pinSupport[i]=true;
@@ -602,7 +613,7 @@ void setup()
   OPB_stat=digitalRead(DEFAULT_PIN_OPB);
 #endif
 
-  debugPrintf("Zimodem %s firmware starting initialization\r\n",ZIMODEM_VERSION);
+  debugPrintf("Zimodem %s firmware starting initialization\r\n",ZIMODEM_BUILD_VERSION);
   initSDShell();
   currMode = &commandMode;
   if(!SPIFFS.begin())
@@ -611,13 +622,20 @@ void setup()
     SPIFFS.begin();
     debugPrintf("SPIFFS Formatted.\r\n");
   }
+  // The driver takes the size only while the port is closed.
+  HWSerial.setRxBufferSize(RX_BUFFER_SIZE);
 # ifdef DEFAULT_PIN_RXD
     debugPrintf("Using BPS %d, RXD %d, TXD %d\r\n",DEFAULT_BAUD_RATE,DEFAULT_PIN_RXD, DEFAULT_PIN_TXD);
     HWSerial.begin(DEFAULT_BAUD_RATE, DEFAULT_SERIAL_CONFIG, DEFAULT_PIN_RXD, DEFAULT_PIN_TXD);
 # else
     HWSerial.begin(DEFAULT_BAUD_RATE, DEFAULT_SERIAL_CONFIG);  //Start Serial
 # endif
-  HWSerial.setRxBufferSize(RX_BUFFER_SIZE);
+# ifdef ZIMODEM_ESP32
+#  if DEBUG_UART_NUM < 0
+  // UART0 is the modem data channel in this build. Never route ESP32 logs there.
+  HWSerial.setDebugOutput(false);
+#  endif
+# endif
   commandMode.loadConfig();
   PhoneBookEntry::loadPhonebook();
   dcdStatus = dcdInactive;

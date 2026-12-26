@@ -1,5 +1,17 @@
 #if INCLUDE_PPP
 
+#ifdef ZIMODEM_ESP32
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/queue.h"
+static SemaphoreHandle_t pppTxMutex = NULL;
+static SemaphoreHandle_t pppRxMutex = NULL;
+static QueueHandle_t pppRxQueue = NULL;
+static const int PPP_RX_QUEUE_LEN = 16;
+#endif
+
+static volatile bool pppTerminating = false;
+
 static const uint16_t fcstab[256] = {
   0x0000, 0x1189, 0x2312, 0x329b, 0x4624, 0x57ad, 0x6536, 0x74bf,
   0x8c48, 0x9dc1, 0xaf5a, 0xbed3, 0xca6c, 0xdbe5, 0xe97e, 0xf8f7,
@@ -42,6 +54,17 @@ static err_t ppp_wifi_output_hook(struct netif *netif, struct pbuf *p, const ip4
   return ERR_OK;
 }
 
+// A reply for the ESP32's own DHCP client. Without it the lease is not renewed
+// and the Wi-Fi address goes away in the middle of a session.
+static bool ppp_is_dhcp_reply(const uint8_t *ip, int len)
+{
+  int hdrLen = (ip[0] & 0x0F) * 4;
+  return (ip[9] == 17)
+      && (((ip[6] & 0x1F) | ip[7]) == 0)
+      && (len >= hdrLen + 4)
+      && (ip[hdrLen + 2] == 0) && (ip[hdrLen + 3] == 68);
+}
+
 static err_t ppp_wifi_input_hook(struct pbuf *p, struct netif *inp)
 {
   if((p != NULL) && (p->len >= 34))
@@ -57,15 +80,44 @@ static err_t ppp_wifi_input_hook(struct pbuf *p, struct netif *inp)
       IPAddress wifiIP = WiFi.localIP();
       uint32_t our_ip = ((uint32_t)wifiIP[0] << 24) | ((uint32_t)wifiIP[1] << 16) |
                         ((uint32_t)wifiIP[2] << 8) | (uint32_t)wifiIP[3];
-      if(dest_ip == our_ip)
+      if((dest_ip == our_ip) && !ppp_is_dhcp_reply(data, p->len - 14))
       {
         pbuf_remove_header(p, 14);
+#ifdef ZIMODEM_ESP32
+        // netif->input() is called from the Wi-Fi receive path before lwIP's
+        // tcpip_input() mailbox. Do not perform slow PPP framing/UART writes
+        // in that task. Copy the IP packet to an ordinary RAM pbuf, release
+        // the Wi-Fi RX pbuf immediately, and queue only the independent copy.
+        struct pbuf *queuedPbuf = NULL;
+        if(!pppTerminating && pppRxQueue != NULL && pppRxMutex != NULL)
+        {
+          queuedPbuf = pbuf_alloc(PBUF_RAW, p->tot_len, PBUF_RAM);
+          if(queuedPbuf != NULL && pbuf_copy(queuedPbuf, p) != ERR_OK)
+          {
+            pbuf_free(queuedPbuf);
+            queuedPbuf = NULL;
+          }
+        }
+        pbuf_free(p);
+
+        if(queuedPbuf != NULL)
+        {
+          bool queued = false;
+          xSemaphoreTake(pppRxMutex, portMAX_DELAY);
+          if(!pppTerminating)
+            queued = (xQueueSend(pppRxQueue, &queuedPbuf, 0) == pdTRUE);
+          xSemaphoreGive(pppRxMutex);
+          if(!queued)
+            pbuf_free(queuedPbuf);
+        }
+#else
         if(baudRate >= 57600)
           pppMode.sendPacketToSerial(p);
         else
         if((dest_ip & 0xF0000000) != 0xE0000000 && dest_ip != 0xFFFFFFFF)
           pppMode.sendPacketToSerial(p);
         pbuf_free(p);
+#endif
         return ERR_OK;
       }
     }
@@ -96,14 +148,45 @@ uint16_t ZPPPMode::calculateFCS(uint8_t *data, int len)
 
 void ZPPPMode::sendPPPFrame(uint16_t protocol, uint8_t *data, int len)
 {
+#ifdef ZIMODEM_ESP32
+  if(pppTxMutex != NULL)
+    xSemaphoreTake(pppTxMutex, portMAX_DELAY);
+#endif
+
+  // Once LCP termination starts, no new IP frame may be queued behind the
+  // Terminate-Ack. A sender already waiting on the TX mutex must re-check
+  // this state after acquiring it.
+  if((protocol == PPP_PROTOCOL_IP) && pppTerminating)
+  {
+#ifdef ZIMODEM_ESP32
+    if(pppTxMutex != NULL)
+      xSemaphoreGive(pppTxMutex);
+#endif
+    return;
+  }
   uint8_t header[4];
   header[0] = 0xFF;
   header[1] = 0x03;
   header[2] = (protocol >> 8) & 0xFF;
   header[3] = protocol & 0xFF;
 
+  // A peer which asked for the short header may have no room for a packet of
+  // 1500 bytes with the long one: EPPPD drops such frames.
+  int headerStart = 0;
+  if(protocol == PPP_PROTOCOL_IP)
+  {
+    if(compressAddress)
+      headerStart = 2;
+    if(compressProtocol)
+    {
+      header[2] = header[1];
+      header[1] = header[0];
+      headerStart++;
+    }
+  }
+
   uint16_t fcs = 0xFFFF;
-  for(int i = 0; i < 4; i++)
+  for(int i = headerStart; i < 4; i++)
     fcs = (fcs >> 8) ^ fcstab[(fcs ^ header[i]) & 0xFF];
   for(int i = 0; i < len; i++)
     fcs = (fcs >> 8) ^ fcstab[(fcs ^ data[i]) & 0xFF];
@@ -113,7 +196,7 @@ void ZPPPMode::sendPPPFrame(uint16_t protocol, uint8_t *data, int len)
   if(sserial.isSerialOut())
     serialOutDeque();
 
-  for(int i = 0; i < 4; i++)
+  for(int i = headerStart; i < 4; i++)
   {
     uint8_t c = header[i];
     if(c == PPP_FLAG || c == PPP_ESCAPE || c < 0x20)
@@ -164,6 +247,11 @@ void ZPPPMode::sendPPPFrame(uint16_t protocol, uint8_t *data, int len)
     serialOutDeque();
 
   debugPrintf("PPP-TX: proto=0x%04X len=%d\n", protocol, len);
+
+#ifdef ZIMODEM_ESP32
+  if(pppTxMutex != NULL)
+    xSemaphoreGive(pppTxMutex);
+#endif
 }
 
 
@@ -206,6 +294,15 @@ void ZPPPMode::handleLCP(uint8_t *data, int len)
   switch(code)
   {
     case LCP_CONF_REQ:
+      compressProtocol = compressAddress = false;
+      for(int i = 4; (i + 1 < len) && (data[i + 1] >= 2); i += data[i + 1])
+      {
+        if(data[i] == 7)
+          compressProtocol = true;
+        else
+        if(data[i] == 8)
+          compressAddress = true;
+      }
       sendLCPPacket(LCP_CONF_ACK, id, data + 4, len - 4);
       if(!lcpOpened)
       {
@@ -219,11 +316,22 @@ void ZPPPMode::handleLCP(uint8_t *data, int len)
         state = PPP_OPENED;
       break;
     case LCP_ECHO_REQ:
-      sendLCPPacket(LCP_ECHO_REPLY, id, data + 4, len - 4);
+      // The reply starts with our magic number, and we have none.  The peer's
+      // own number would look like a looped-back line to it.
+      if(lcpOpened && len >= 8)
+      {
+        memset(data + 4, 0, 4);
+        sendLCPPacket(LCP_ECHO_REPLY, id, data + 4, len - 4);
+      }
       break;
     case LCP_TERM_REQ:
+      // Stop admitting new network data before queueing the final LCP frame.
+      // Any IP frame already being serialized is allowed to finish; the TX
+      // mutex then guarantees that Terminate-Ack is emitted as one intact
+      // frame rather than being interleaved with lwIP output.
+      pppTerminating = true;
+      state = PPP_TERMINATE;
       sendLCPPacket(LCP_TERM_ACK, id, NULL, 0);
-      switchBackToCommandMode();
       break;
   }
 }
@@ -242,35 +350,55 @@ void ZPPPMode::handleIPCP(uint8_t *data, int len)
   {
     case LCP_CONF_REQ:
     {
-      uint8_t response[256];
-      int respLen = 0;
+      uint8_t nakResponse[256];
+      int nakLen = 0;
       int i = 4;
       bool nak = false;
 
-      while(i < len)
+      while(i + 1 < len)
       {
         uint8_t optType = data[i];
         uint8_t optLen = data[i + 1];
+        if(optLen < 2 || i + optLen > len)
+          return;
 
-        if(optType == 3)
+        if((optType == IPCP_OPT_IP || optType == IPCP_OPT_DNS1 || optType == IPCP_OPT_DNS2)
+        && (optLen == 6) && (nakLen + 6 <= (int)sizeof(nakResponse)))
         {
-          IPAddress wifiIP = WiFi.localIP();
-          response[respLen++] = 3;
-          response[respLen++] = 6;
-          response[respLen++] = wifiIP[0];
-          response[respLen++] = wifiIP[1];
-          response[respLen++] = wifiIP[2];
-          response[respLen++] = wifiIP[3];
-        }
-        else
-        {
-          memcpy(response + respLen, data + i, optLen);
-          respLen += optLen;
+          const uint8_t *asked = data + i + 2;
+          IPAddress ours;
+          bool wrong;
+          if(optType == IPCP_OPT_IP)
+          {
+            ours = WiFi.localIP();
+            wrong = (asked[0] != ours[0]) || (asked[1] != ours[1])
+                 || (asked[2] != ours[2]) || (asked[3] != ours[3]);
+          }
+          else
+          {
+            // 0.0.0.0 asks for the DNS server that the router gave us.  A peer
+            // that names a server keeps it.
+            ours = WiFi.dnsIP(optType == IPCP_OPT_DNS2 ? 1 : 0);
+            wrong = (asked[0] == 0) && (ours[0] != 0);
+          }
+          if(wrong)
+          {
+            nak = true;
+            nakResponse[nakLen++] = optType;
+            nakResponse[nakLen++] = 6;
+            nakResponse[nakLen++] = ours[0];
+            nakResponse[nakLen++] = ours[1];
+            nakResponse[nakLen++] = ours[2];
+            nakResponse[nakLen++] = ours[3];
+          }
         }
         i += optLen;
       }
 
-      sendIPCPPacket(LCP_CONF_ACK, id, response, respLen);
+      if(nak)
+        sendIPCPPacket(LCP_CONF_NAK, id, nakResponse, nakLen);
+      else
+        sendIPCPPacket(LCP_CONF_ACK, id, data + 4, len - 4);
 
       if(!ipcpOpened)
       {
@@ -339,7 +467,7 @@ void ZPPPMode::processPPPFrame(uint8_t *data, int len)
 
 void ZPPPMode::sendPacketToSerial(struct pbuf *p)
 {
-  if(p == NULL || state != PPP_OPENED || !ipcpOpened)
+  if(pppTerminating || p == NULL || state != PPP_OPENED || !ipcpOpened)
     return;
 
   struct pbuf *q = p;
@@ -391,15 +519,31 @@ void ZPPPMode::injectPacketToNetwork(uint8_t *data, int len)
   ip4_addr_t dest;
   IP4_ADDR(&dest, data[16], data[17], data[18], data[19]);
 
-  err_t err = original_wifi_output(wifi_netif, p, &dest);
-
-  if(err != ERR_OK)
-    pbuf_free(p);
+  // netif->output() does not take ownership of the caller's pbuf.
+  // Release our PBUF_RAM allocation after the synchronous output call,
+  // regardless of whether the packet was accepted or rejected.
+  original_wifi_output(wifi_netif, p, &dest);
+  pbuf_free(p);
 }
 
 void ZPPPMode::switchBackToCommandMode()
 {
   debugPrintf("\r\nMode:Command\r\n");
+
+#ifdef ZIMODEM_ESP32
+  // pppTerminating is already true before the Terminate-Ack is sent.  Taking
+  // the short RX-queue mutex here waits for any hook that was just finishing
+  // an enqueue, then releases every packet still owned by PPP.
+  if(pppRxQueue != NULL && pppRxMutex != NULL)
+  {
+    struct pbuf *queuedPbuf = NULL;
+    xSemaphoreTake(pppRxMutex, portMAX_DELAY);
+    while(xQueueReceive(pppRxQueue, &queuedPbuf, 0) == pdTRUE)
+      if(queuedPbuf != NULL)
+        pbuf_free(queuedPbuf);
+    xSemaphoreGive(pppRxMutex);
+  }
+#endif
 
   if(wifi_netif != NULL && original_wifi_output != NULL)
     wifi_netif->output = original_wifi_output;
@@ -419,6 +563,27 @@ void ZPPPMode::switchBackToCommandMode()
 void ZPPPMode::switchTo()
 {
   debugPrintf("\r\nMode:PPP\r\n");
+#ifdef ZIMODEM_ESP32
+  if(pppTxMutex == NULL)
+    pppTxMutex = xSemaphoreCreateMutex();
+  if(pppRxMutex == NULL)
+    pppRxMutex = xSemaphoreCreateMutex();
+  if(pppRxQueue == NULL)
+    pppRxQueue = xQueueCreate(PPP_RX_QUEUE_LEN, sizeof(struct pbuf *));
+
+  // A prior session may have ended with a packet queued immediately before
+  // termination. Free any stale ownership before enabling the new session.
+  if(pppRxQueue != NULL && pppRxMutex != NULL)
+  {
+    struct pbuf *queuedPbuf = NULL;
+    xSemaphoreTake(pppRxMutex, portMAX_DELAY);
+    while(xQueueReceive(pppRxQueue, &queuedPbuf, 0) == pdTRUE)
+      if(queuedPbuf != NULL)
+        pbuf_free(queuedPbuf);
+    xSemaphoreGive(pppRxMutex);
+  }
+#endif
+  pppTerminating = false;
   sserial.setFlowControlType(FCT_DISABLED);
   if(commandMode.getFlowControlType()==FCT_RTSCTS)
     sserial.setFlowControlType(FCT_RTSCTS);
@@ -430,6 +595,8 @@ void ZPPPMode::switchTo()
   this->state = PPP_ESTABLISH;
   this->lcpOpened = false;
   this->ipcpOpened = false;
+  this->compressProtocol = false;
+  this->compressAddress = false;
   this->lcpId = 0;
   this->ipcpId = 0;
 
@@ -515,9 +682,23 @@ void ZPPPMode::serialIncoming()
     {
       if(this->curBufLen > 0)
       {
-        processPPPFrame(this->buf, this->curBufLen);
+        // Finish the parser state before dispatching the frame. A handler can
+        // request PPP termination, so it must not tear down this parser while
+        // processPPPFrame() is still using this->buf.
+        int frameLen = this->curBufLen;
         this->curBufLen = 0;
         this->escaped = false;
+        processPPPFrame(this->buf, frameLen);
+
+        // LCP Terminate-Request only marks termination and queues the Ack.
+        // Perform teardown here, after frame dispatch has returned, and leave
+        // the PPP receive loop immediately so command-mode bytes are not
+        // consumed by the old parser.
+        if(pppTerminating)
+        {
+          switchBackToCommandMode();
+          return;
+        }
       }
     }
     else
@@ -565,8 +746,36 @@ void ZPPPMode::serialIncoming()
 
 void ZPPPMode::loop()
 {
+#ifdef ZIMODEM_ESP32
+  // Consume at most one network packet per Arduino loop iteration. Serial RX
+  // is serviced before currMode->loop(), so an arriving LCP Terminate-Request
+  // keeps priority over queued Internet traffic even at low UART baud rates.
+  if(pppRxQueue != NULL && !pppTerminating)
+  {
+    struct pbuf *queuedPbuf = NULL;
+    if(xQueueReceive(pppRxQueue, &queuedPbuf, 0) == pdTRUE)
+    {
+      if(queuedPbuf != NULL)
+      {
+        sendPacketToSerial(queuedPbuf);
+        pbuf_free(queuedPbuf);
+      }
+    }
+  }
+
+  bool haveTxLock = (pppTxMutex == NULL)
+                 || (xSemaphoreTake(pppTxMutex, 0) == pdTRUE);
+  if(haveTxLock)
+  {
+    if(sserial.isSerialOut())
+      serialOutDeque();
+    if(pppTxMutex != NULL)
+      xSemaphoreGive(pppTxMutex);
+  }
+#else
   if(sserial.isSerialOut())
     serialOutDeque();
+#endif
   logFileLoop();
 }
 
